@@ -113,9 +113,18 @@ def main():
     if client is None:
         print("Skipping AI review: no Gemini client available.")
         return
-    lines = ["# AI Security Review",""]
+    lines = [ "# AI Security Review",
+        "",
+        ">  AI-generated suggestions. Verify before applying. "
+        "The scanner results decide the gate, not this review.",
+        "",
+    ]
+   
+    if not checks and not vulns :
+        lines.append("No new findings to review. All scanner gates passed.")
 
-    for check in checks[:2]:
+
+    for check in checks:
         m = minimal_checkov(check)
         prompt = build_prompt_checkov(m)
         print(f"Reviewing {m['id']} ...") 
@@ -128,7 +137,7 @@ def main():
         lines.append("")
         time.sleep(5)
 
-    for vuln in vulns[:2]:
+    for vuln in vulns:
         v = minimal_trivy(vuln)
         print(f"Reviewing {v['id']} ...")
         prompt_tr = build_prompt_trivy(v)
