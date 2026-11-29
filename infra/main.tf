@@ -416,3 +416,16 @@ resource "aws_cloudwatch_metric_alarm" "alarm" {
 resource "aws_default_security_group" "default_sec_grp" {
   vpc_id = aws_vpc.main.id
 }
+
+resource "aws_security_group" "insecure_sg" {
+  name        = "test-insecure-ssh"
+  description = "TEST ONLY - intentionally insecure, do not merge"
+  vpc_id      = aws_vpc.main.id
+
+  ingress {
+    from_port   = 22
+    to_port     = 22
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+}
