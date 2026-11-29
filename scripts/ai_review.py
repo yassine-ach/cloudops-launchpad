@@ -141,7 +141,7 @@ def main():
         lines.append(f"## {m['id']} | {m['resource']}")
         lines.append(answer)
         lines.append("")
-        time.sleep(5)
+        time.sleep(13)
 
     for vuln in vulns:
         v = minimal_trivy(vuln)
@@ -155,7 +155,7 @@ def main():
         lines.append(f"## {v['id']} | {v['package']}")  
         lines.append(answer_tr)
         lines.append("")
-        time.sleep(5)
+        time.sleep(13)
 
     with open(args.output, "w") as f:
         f.write("\n".join(lines))
