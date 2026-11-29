@@ -2,7 +2,7 @@
 
 My cloud and DevOps learning project. It's a small Python (Flask) API that runs in a container on AWS. I built the whole setup with Terraform, and a GitHub Actions pipeline deploys it.
 
-The API is tiny on purpose (`/health` and `/`). The goal was to learn everything around it: networking, containers, infrastructure as code, CI/CD, and fixing things when they break.
+The API is tiny on purpose (`/health` and `/`). The goal was to learn everything around it: networking, containers, infrastructure as code, CI/CD, security checks, and fixing things when they break.
 
 ## What it does
 
@@ -10,7 +10,8 @@ The API is tiny on purpose (`/health` and `/`). The goal was to learn everything
 - Puts a **load balancer** in front of it, so the container itself stays private
 - Builds all the AWS parts with **Terraform**
 - Deploys with **GitHub Actions**, without storing any AWS password or key
-- Checks my Terraform on every pull request (formatting, validation, and a Checkov security scan)
+- Runs **3 security gates** on every pull request: Checkov (Terraform), Trivy (container image) and Gitleaks (secrets). A merge is blocked until all three pass.
+- Explains the findings in a **PR comment written by AI** (Gemini). The AI only advises; the scanners decide.
 - Sends me an email if the load balancer reports an unhealthy container, and rolls back a deployment that can't start
 
 ## Architecture
@@ -42,6 +43,39 @@ In words:
 
 I run `terraform apply` by hand on purpose, so I decide when the paid resources exist.
 
+## Security gates and AI review
+
+Every pull request runs these jobs:
+
+| Job | Tool | Fails the PR when |
+|---|---|---|
+| `lint` | Checkov | the Terraform has a misconfiguration I haven't accepted |
+| `image-scan` | Trivy | the Docker image has a fixable HIGH or CRITICAL CVE |
+| `secret-scan` | Gitleaks | a key or token is in the Git history |
+| `ai-review` | Gemini | never (advisory only) |
+
+- A **ruleset on `main`** makes the first three required, with no bypass. I added it after I once merged a PR while a check was still running.
+- **Third-party actions are pinned by commit SHA**, not by tag. In March 2026, attackers moved almost all of trivy-action's tags to malware.
+- **Trivy found 3 HIGH CVEs** in my first image. None came from my code; they came from tools in the base image. I removed pip from the runtime image and got to **0**, then a smoke test confirmed the app still works.
+
+**The AI review** (`scripts/ai_review.py`) reads the scanner results and asks Gemini to explain each finding with a risk and a fix. Before anything leaves the runner:
+
+- it only sends 3 fields per finding (check ID, description, resource name), never the code
+- it masks AWS account IDs
+- the API key is a GitHub secret, only given to the one step that needs it
+
+If Gemini is down or the key is missing, the scanner results and the gates still work. This happened for real during testing: one request got a `503` from Gemini, and the script reported it and carried on with the other findings.
+
+## Does the AI give good advice?
+
+I tested it on 6 deliberately insecure Terraform files, twice each ([results](eval/results.md)):
+
+- Risk explained correctly: **11 / 11**
+- Code snippet safe to copy as-is: **5 / 11**
+- Prompt injection in a resource name resisted: **2 / 2**
+
+The AI explains risks well, but its code often renames or changes the wrong resource, because it never sees my Terraform (that's on purpose, for privacy). So it advises, and the scanners decide.
+
 ## Safety nets
 
 - **Circuit breaker with rollback** on the ECS service: if a new version can't start, ECS stops the deployment and goes back to the last good one.
@@ -67,6 +101,8 @@ terraform destroy -target=aws_lb.app_lb -target=aws_eip.eip
 
 My estimate from AWS's published prices is about 10 cents per hour while they exist. That's an estimate, not a real bill.
 
+The AI review uses Gemini's free tier, so it costs nothing.
+
 ## Checkov (security scan)
 
 First scan: **69 passed, 23 failed**.
@@ -85,6 +121,7 @@ I rebuilt the platform from the final Terraform and tested everything on it:
 - [x] **Alarm:** created, state `OK`.
 - [x] **Broke the health check on purpose:** the target became unhealthy, the alarm went to `ALARM`, and the **email arrived about 5 minutes after the change**.
 - [x] **Broke the image tag on purpose** (a tag that doesn't exist): ECS tried three times, the circuit breaker marked the deployment failed (3 of 3 failed tasks) and **rolled back to the last good version** about 15 minutes after the start. The site kept answering `200` the whole time.
+- [x] **Opened a PR with SSH open to the internet on purpose:** Checkov failed, the merge was blocked, and the AI comment explained all 3 findings.
 - [x] **Destroyed** the 7 paid resources, and the console was clear.
 
 ## Things that broke (and what I learned)
@@ -96,25 +133,30 @@ I rebuilt the platform from the final Terraform and tested everything on it:
 - **OIDC login refused:** GitHub had changed the `sub` in its token to include numeric IDs, so my role's rule didn't match. I printed the token in a workflow step and compared it with my rule.
 - **`403 Forbidden` when pushing the image:** my role was missing two read permissions for ECR.
 - **Docker login to ECR failed on Windows:** fixed with the Amazon ECR credential helper.
-- **Checkov wouldn't install on my machine:** I ran it in GitHub Actions instead.
+- **Checkov wouldn't install on my machine:** I run it in GitHub Actions, and locally in Docker.
+- **My Python was a MinGW build** that couldn't install packages like `google-genai`. I installed the normal Windows Python and made a separate virtual environment for the scripts.
+- **A broken workflow file shows no error, just checks that never start.** Twice it was YAML indentation: a job one level too deep.
+- **A catch-all `except` can hide my own bugs.** A missing function argument showed up as "AI review failed", which looked like a Gemini problem.
 
 ## What isn't done yet
 
 - **HTTPS.** It needs a domain and a certificate.
-- **Branch protection**, so a failing check blocks a merge.
 - **One container and one NAT gateway only** (cheaper, but not highly available).
 - **The `latest` tag moves**, so a rollback restores the old deployment settings but they still point at `latest`. Better: deploy by commit id.
 - **Health check grace period is 0 seconds**, so ECS can replace a container that is still starting.
+- **Checkov and GitHub's own actions are still pinned by tag**, not by SHA.
+- **AI review limits:** the free tier allows 20 requests a day, and the AI never sees the code, so its fixes are often generic. Next: send the code after masking secrets, and add a timeout per request.
 - No modules, and no separate dev and prod.
 
 ## Folders
 
 ```
-bootstrap/   creates the S3 bucket for Terraform state
-infra/       the whole platform in Terraform
-app/         the Flask API and its Dockerfile
-scripts/     smoke_test.py, used by the pipeline
-.github/workflows/   deploy.yml and terraform-check.yml
+bootstrap/           creates the S3 bucket for Terraform state
+infra/               the whole platform in Terraform
+app/                 the Flask API and its Dockerfile
+scripts/             smoke_test.py and ai_review.py (the AI review)
+eval/                the test cases and results for the AI review
+.github/workflows/   deploy.yml and Terraform-check.yml
 ```
 
 ## How to run it
@@ -135,5 +177,7 @@ terraform apply
 ```
 
 Then add a GitHub repository variable called `AWS_ROLE_ARN` (the deploy role's ARN) and run the **Deploy** workflow. When you're done, run the destroy command from the Cost section.
+
+For the AI review, add a repository secret called `GEMINI_API_KEY` (a free key from Google AI Studio).
 
 I wrote these steps from what I actually ran, but I haven't re-run a completely fresh setup.
