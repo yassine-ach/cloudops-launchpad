@@ -1,7 +1,7 @@
 import json
 import re
 import time
-
+import argparse
 from google import genai
 
 
@@ -90,13 +90,19 @@ def ask_gemini(client, prompt):
 
 
 def main():
+    parser = argparse.ArgumentParser(description="AI review of Checkov and Trivy results")
+    parser.add_argument("--checkov", default = "results.json")
+    parser.add_argument("--trivy", default = "trivy-results.json")
+    parser.add_argument("--output", default = "report.md")
+    args = parser.parse_args()
+
     try:
         client = genai.Client()
     except Exception as e:
         client = None
         print(f"AI review disabled: {e}")
 
-    checks = read_checkov("results.json")
+    checks = read_checkov(args.checkov)
     print(f"{len(checks)} failed checks")
     for check in checks:
         m = minimal_checkov(check)
@@ -104,7 +110,7 @@ def main():
         end = check["file_line_range"][1]
         print(f"{m['id']} | {m['resource']} | {check['file_path']}:{start}-{end}")
 
-    vulns = read_trivy("trivy-results.json")
+    vulns = read_trivy(args.trivy)
     print(f"{len(vulns)} vulnerabilities")
     for vuln in vulns:
         m = minimal_trivy(vuln)
@@ -151,9 +157,9 @@ def main():
         lines.append("")
         time.sleep(5)
 
-    with open("report.md", "w") as f:
+    with open(args.output, "w") as f:
         f.write("\n".join(lines))
-    print("Report written to report.md")
+    print(f"Report written to {args.output}")
 
 
 if __name__ == "__main__":
